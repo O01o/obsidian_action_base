@@ -1,0 +1,62 @@
+name: Deploy to Amazon S3 on Merge
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  cicd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Pandoc
+        run: sudo apt-get install -y pandoc
+
+      - name: Build HTML (Setup Output Directory)
+        run: |
+          mkdir -p dist
+      
+      - name: Build HTML (Tree Navigator)
+        run: |
+          chmod +x .github/scripts/*.sh
+          .github/scripts/generate_tree_navigator.sh > /tmp/nav.html
+
+      - name: Build HTML (Convert Markdown to HTML Recursively)
+        run: |
+          rm -rf dist
+          mkdir -p dist
+
+          find . -type d \( -name ".trash" -o -name ".obsidian" -o -name ".github" -o -name "dist" \) -prune -o \
+          -name "*.md" -print | while read -r file; do
+            rel_path="${file#./}"
+            target="dist/${rel_path%.md}.html"
+            mkdir -p "$(dirname "$target")"
+            .github/scripts/md_html_parser.sh "$file" "$target" "/tmp/nav.html"
+          done
+
+          cp .github/templates/style.css dist/style.css
+          
+          if [ -f "dist/README.html" ]; then
+            cp dist/README.html dist/index.html
+          elif [ -f "dist/Home.html" ]; then
+            cp dist/Home.html dist/index.html
+          else
+            first_html=$(find dist -name "*.html" -not -name "index.html" | head -n 1)
+            if [ -n "$first_html" ]; then cp "$first_html" dist/index.html; fi
+          fi
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Deploy to S3
+        run: |
+          aws s3 sync ./dist s3://${{ secrets.AMAZON_S3_BUCKET }} --delete
